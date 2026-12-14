@@ -19,3 +19,14 @@ export function formatQuantity(val: number, maxDecimals = 5): string {
   return String(Number(val.toFixed(maxDecimals)));
 }
 
+/**
+ * Format a date to DD/MM/YYYY. Accepts an ISO string ("YYYY-MM-DD" or a full
+ * timestamp) and reformats the date part via string manipulation so there is no
+ * timezone shift. Returns "" for empty/invalid input.
+ */
+export function formatDate(date: string | null | undefined): string {
+  const [y, m, d] = (date ?? "").slice(0, 10).split("-");
+  if (!y || !m || !d) return "";
+  return `${d}/${m}/${y}`;
+}
+

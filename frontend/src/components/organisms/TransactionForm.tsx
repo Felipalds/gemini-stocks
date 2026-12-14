@@ -22,6 +22,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useApp } from "@/contexts/AppContext";
 import { TransactionPreview } from "@/components/organisms/TransactionPreview";
+import { DateField } from "@/components/molecules/DateField";
 
 // 1. Define the Validation Schema (Zod)
 export const transactionFormSchema = z.object({
@@ -46,10 +47,20 @@ export type TransactionFormValues = z.infer<typeof transactionFormSchema>;
 
 interface TransactionFormFieldsProps {
   defaultValues?: Partial<TransactionFormValues>;
-  onSubmit: (values: TransactionFormValues) => void;
+  /**
+   * Called on submit. `opts.createNew` is true when the user clicked
+   * "Save & Add Another"; on a resolved save the form clears itself so another
+   * transaction can be entered. Throw/reject to signal failure (form won't reset).
+   */
+  onSubmit: (
+    values: TransactionFormValues,
+    opts: { createNew: boolean },
+  ) => void | Promise<void>;
   onCancel?: () => void;
   submitLabel?: string;
   saving?: boolean;
+  /** Show the extra "Save & Add Another" button (create flow only). */
+  showSaveAndNew?: boolean;
   /** When editing, exclude this id from position preview */
   excludeTransactionId?: string;
 }
@@ -60,6 +71,7 @@ export function TransactionFormFields({
   onCancel,
   submitLabel = "Save Transaction",
   saving = false,
+  showSaveAndNew = false,
   excludeTransactionId,
 }: TransactionFormFieldsProps) {
   const { transactions, dollarRate, stockPrices } = useApp();
@@ -94,6 +106,34 @@ export function TransactionFormFields({
     name: ["currency", "date", "type"],
   });
   const rateManuallySet = useRef(Boolean(defaultValues?.exchange_rate));
+  // Which button triggered the submit; read inside the submit handler.
+  const createNewRef = useRef(false);
+
+  const handleSubmit = form.handleSubmit(async (values) => {
+    const createNew = createNewRef.current;
+    createNewRef.current = false;
+    // If onSubmit rejects (save failed), the reset below is skipped.
+    await onSubmit(values, { createNew });
+    if (createNew) {
+      // Clear for the next entry, but keep currency + date (common when logging
+      // several trades from the same broker note / day). exchange_rate is dropped
+      // so the auto-fill effect refetches it for the new (blank) entry.
+      const { currency: keepCurrency, date: keepDate } = form.getValues();
+      form.reset({
+        symbol: "",
+        type: "BUY",
+        quantity: 1,
+        price: 0,
+        fee: 0,
+        currency: keepCurrency,
+        note: "",
+        date: keepDate,
+        exchange_rate: undefined,
+      });
+      rateManuallySet.current = false;
+      form.setFocus("symbol");
+    }
+  });
 
   useEffect(() => {
     if (currency !== "USD") return;
@@ -111,7 +151,7 @@ export function TransactionFormFields({
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+      <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-2 gap-4">
           {/* Symbol */}
           <FormField
@@ -273,7 +313,7 @@ export function TransactionFormFields({
             <FormItem>
               <FormLabel>Date</FormLabel>
               <FormControl>
-                <Input type="date" {...field} />
+                <DateField value={field.value} onChange={field.onChange} />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -311,7 +351,26 @@ export function TransactionFormFields({
               Cancel
             </Button>
           )}
-          <Button variant="outline" type="submit" disabled={saving}>
+          {showSaveAndNew && (
+            <Button
+              variant="secondary"
+              type="submit"
+              disabled={saving}
+              onClick={() => {
+                createNewRef.current = true;
+              }}
+            >
+              {saving ? "Saving..." : "Save & Add Another"}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            type="submit"
+            disabled={saving}
+            onClick={() => {
+              createNewRef.current = false;
+            }}
+          >
             {saving ? "Saving..." : submitLabel}
           </Button>
         </div>

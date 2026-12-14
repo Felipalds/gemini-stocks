@@ -156,6 +156,22 @@ export interface Transaction {
   pnl_percent?: number; // Profit/Loss (%)
 }
 
+/** Price movement of an owned ticker over three horizons (News page squares). */
+export interface TickerVariation {
+  symbol: string;
+  price: number;
+  currency: string;
+  daily: number;
+  monthly: number | null;
+  yearly: number | null;
+}
+
+/** One intraday price sample (today), for the square's sparkline. */
+export interface IntradayPoint {
+  t: number; // unix seconds
+  close: number;
+}
+
 export interface FixedBalance {
   ID: string;
   name: string;

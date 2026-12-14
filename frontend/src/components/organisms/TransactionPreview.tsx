@@ -1,8 +1,11 @@
 import { useMemo } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import { useWatch, type Control } from "react-hook-form";
+import { cn } from "@/lib/utils";
 import { formatCurrency, formatQuantity } from "@/lib/format";
 import { type Transaction } from "@/types";
 import { type TransactionFormValues } from "@/components/organisms/TransactionForm";
+import { costRateBRL, type CurrencyView } from "@/lib/rates";
 
 interface TransactionPreviewProps {
   control: Control<TransactionFormValues>;
@@ -12,14 +15,38 @@ interface TransactionPreviewProps {
   excludeTransactionId?: string;
 }
 
+/**
+ * Unit price of a past transaction expressed in `target` currency.
+ * A BTC/USD position can have buys stored in USD *and* in BRL; summing the raw
+ * `price` across currencies produces a meaningless average, so we convert each
+ * buy to a single currency first. USD→BRL uses the purchase-day (snapshot) rate
+ * via costRateBRL; BRL→USD falls back to today's rate (no historical rate stored).
+ */
+function unitPriceInTarget(
+  t: Transaction,
+  target: CurrencyView,
+  dollarRate: number,
+): number {
+  const from: CurrencyView = t.currency.toUpperCase() === "BRL" ? "BRL" : "USD";
+  if (from === target) return t.price;
+  if (from === "USD") {
+    // USD cost → BRL at the purchase-day effective rate.
+    return t.price * costRateBRL("USD", t.exchange_rate, dollarRate);
+  }
+  // BRL cost → USD at today's rate (best available; no per-tx historical rate).
+  return dollarRate > 0 ? t.price / dollarRate : t.price;
+}
+
 function positionForSymbol(
   transactions: Transaction[],
   symbol: string,
+  target: CurrencyView,
+  dollarRate: number,
   excludeId?: string,
 ) {
   let buyQty = 0;
   let sellQty = 0;
-  let buyCost = 0;
+  let buyCost = 0; // in `target` currency
 
   const sym = symbol.trim().toUpperCase();
   if (!sym) {
@@ -31,7 +58,7 @@ function positionForSymbol(
     if (t.symbol.toUpperCase() !== sym) continue;
     if (t.type === "BUY") {
       buyQty += t.quantity;
-      buyCost += t.quantity * t.price;
+      buyCost += t.quantity * unitPriceInTarget(t, target, dollarRate);
     } else {
       sellQty += t.quantity;
     }
@@ -70,12 +97,16 @@ export function TransactionPreview({
     const notional = qty * px;
     const total =
       type === "BUY" ? notional + feeN : Math.max(notional - feeN, 0);
-    const cur = currency === "BRL" ? "BRL" : "USD";
+    const cur: CurrencyView = currency === "BRL" ? "BRL" : "USD";
     const totalBrl = cur === "USD" ? total * dollarRate : total;
 
+    // History is normalized to the currency being entered, so `notional`/`price`
+    // (already in `cur`) and the existing position share one currency.
     const pos = positionForSymbol(
       transactions,
       symbol || "",
+      cur,
+      dollarRate,
       excludeTransactionId,
     );
 
@@ -104,6 +135,7 @@ export function TransactionPreview({
       netBefore: pos.net,
       netAfter,
       avgAfter,
+      avgBefore: pos.avgBuy > 0 ? pos.avgBuy : null,
     };
   }, [
     symbol,
@@ -168,12 +200,30 @@ export function TransactionPreview({
             </span>
           </div>
           {preview.type === "BUY" && preview.avgAfter != null && (
-            <div className="flex justify-between gap-2">
-              <span className="text-muted-foreground">Avg buy after</span>
-              <span className="font-medium tabular-nums">
-                {formatCurrency(preview.avgAfter, preview.currency)}
-              </span>
-            </div>
+            (() => {
+              const higher =
+                preview.avgBefore != null &&
+                preview.avgAfter > preview.avgBefore;
+              const lower =
+                preview.avgBefore != null &&
+                preview.avgAfter < preview.avgBefore;
+              return (
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">Avg buy after</span>
+                  <span
+                    className={cn(
+                      "flex items-center gap-1 font-medium tabular-nums",
+                      higher && "text-red-600",
+                      lower && "text-emerald-600",
+                    )}
+                  >
+                    {higher && <ArrowUp className="h-3 w-3" />}
+                    {lower && <ArrowDown className="h-3 w-3" />}
+                    {formatCurrency(preview.avgAfter, preview.currency)}
+                  </span>
+                </div>
+              );
+            })()
           )}
         </div>
       )}

@@ -46,9 +46,9 @@ export function TransactionList({
     useState<Transaction | null>(null);
 
   const formatDate = (date: string) =>
-    new Date(date).toLocaleDateString("en-US", {
+    new Date(date).toLocaleDateString("pt-BR", {
       day: "2-digit",
-      month: "short",
+      month: "2-digit",
       year: "numeric",
     });
 

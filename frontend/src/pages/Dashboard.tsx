@@ -48,9 +48,11 @@ export default function DashboardPage() {
   const [allTransactionsDialogOpen, setAllTransactionsDialogOpen] =
     useState(false);
   // Multi-select asset-class filter (BRA / USA / CRYPTO / FIXA). Drives both the
-  // squares below and the Total Portfolio summary. Starts with everything shown.
+  // squares below and the Total Portfolio summary. An EMPTY set means "All" (no
+  // class filter → show everything); that's the default. Clicking a class filters
+  // to just that class (clearing "All"); more classes can then be added.
   const [assetFilter, setAssetFilter] = useState<Set<AssetClass>>(
-    () => new Set(ASSET_CLASSES),
+    () => new Set(),
   );
 
   // Portfolio treemap logic (from Portfolio.tsx)
@@ -264,14 +266,17 @@ export default function DashboardPage() {
 
   const filteredTickers = useMemo(
     () =>
-      tickers.filter((t) =>
-        assetFilter.has(
-          classifyAssetClass({
-            symbol: t.symbol,
-            isFixed: t.isFixed,
-            isUsdOnly: t.originalCurrency === "USD",
-          }),
-        ),
+      tickers.filter(
+        (t) =>
+          // Empty filter = "All": show every ticker.
+          assetFilter.size === 0 ||
+          assetFilter.has(
+            classifyAssetClass({
+              symbol: t.symbol,
+              isFixed: t.isFixed,
+              isUsdOnly: t.originalCurrency === "USD",
+            }),
+          ),
       ),
     [tickers, assetFilter],
   );
@@ -281,13 +286,14 @@ export default function DashboardPage() {
     return filteredTickers.reduce((sum, t) => sum + Math.abs(t.totalValue), 0);
   }, [filteredTickers]);
 
-  const allSelected = presentClasses.every((c) => assetFilter.has(c));
+  // "All" is active when no specific class is selected (empty set).
+  const allSelected = assetFilter.size === 0;
   const toggleClass = (c: AssetClass) =>
     setAssetFilter((prev) => {
       const next = new Set(prev);
       if (next.has(c)) next.delete(c);
       else next.add(c);
-      return next;
+      return next; // if this empties the set, it falls back to "All"
     });
 
   const recentTransactions = useMemo(() => {
@@ -382,7 +388,7 @@ export default function DashboardPage() {
                 type="button"
                 size="sm"
                 variant={allSelected ? "default" : "outline"}
-                onClick={() => setAssetFilter(new Set(presentClasses))}
+                onClick={() => setAssetFilter(new Set())}
               >
                 All
               </Button>

@@ -13,6 +13,7 @@ import {
 import { toast } from "sonner";
 import type { DividendKind } from "@/types";
 import { useApp } from "@/contexts/AppContext";
+import { DateField } from "@/components/molecules/DateField";
 
 const API_BASE = "http://localhost:8080";
 
@@ -240,11 +241,10 @@ export function DividendFormFields({
       )}
       <div className="space-y-2">
         <Label htmlFor="date">Date</Label>
-        <Input
+        <DateField
           id="date"
-          type="date"
           value={form.date}
-          onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+          onChange={(value) => setForm((f) => ({ ...f, date: value }))}
         />
       </div>
       <div className="space-y-2">

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -60,6 +61,7 @@ func main() {
 
 	//services
 	financeService := services.NewFinanceService(sugar)
+	backupService := services.NewBackupService(db, sugar)
 
 	//handlers
 
@@ -67,6 +69,7 @@ func main() {
 	transactionHandler := handlers.NewTransactionHandler(db, sugar, financeService)
 	priceHandler := handlers.NewPriceHandler(db, sugar, financeService)
 	tickerHistoryHandler := handlers.NewTickerHistoryHandler(db, sugar, financeService)
+	variationHandler := handlers.NewVariationHandler(db, sugar, financeService)
 	goalHandler := handlers.NewGoalHandler(db, sugar)
 	currencyHandler := handlers.NewCurrencyHandler(db, sugar, financeService)
 	expenseHandler := handlers.NewExpenseHandler(db, sugar)
@@ -77,6 +80,7 @@ func main() {
 	portfolioHistoryHandler := handlers.NewPortfolioHistoryHandler(db, sugar, financeService)
 	dividendHandler := handlers.NewDividendHandler(db, sugar, financeService)
 	settingHandler := handlers.NewSettingHandler(db, sugar)
+	backupHandler := handlers.NewBackupHandler(sugar, backupService)
 
 	// Basic Middleware
 	r.Use(middleware.RequestID) // Unique ID for each request
@@ -114,6 +118,8 @@ func main() {
 		// with a slash survive Chi's %2F handling — same pattern as /prices/refresh-one.
 		r.Get("/history", tickerHistoryHandler.GetHistory)
 		r.Post("/history/sync", tickerHistoryHandler.SyncHistory)
+		r.Get("/variations", variationHandler.GetVariations)
+		r.Get("/intraday", variationHandler.GetIntraday)
 	})
 
 	r.Route("/goal", func(r chi.Router) {
@@ -134,6 +140,12 @@ func main() {
 	r.Route("/settings", func(r chi.Router) {
 		r.Get("/", settingHandler.Get)
 		r.Put("/", settingHandler.Update)
+	})
+
+	r.Route("/backups", func(r chi.Router) {
+		r.Get("/", backupHandler.List)
+		r.Post("/", backupHandler.Create)
+		r.Get("/download/{name}", backupHandler.Download)
 	})
 
 	r.Route("/expenses", func(r chi.Router) {
@@ -189,6 +201,21 @@ func main() {
 		r.Get("/history", portfolioHistoryHandler.GetHistory)
 		r.Post("/history/backfill", portfolioHistoryHandler.Backfill)
 	})
+
+	// Background job: scheduled SQLite backups (no-op until enabled in Settings).
+	backupService.Start()
+
+	// Background job: keep monthly history fresh for owned symbols so the News
+	// page's monthly/yearly variations populate automatically (no manual sync).
+	go func() {
+		time.Sleep(10 * time.Second) // let the server finish booting
+		handlers.SyncAllOwnedHistory(db, financeService, sugar)
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			handlers.SyncAllOwnedHistory(db, financeService, sugar)
+		}
+	}()
 
 	// 6. Start Server
 	port := os.Getenv("PORT")

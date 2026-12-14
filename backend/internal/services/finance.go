@@ -321,6 +321,71 @@ func pickHistoricalClose(timestamps []int64, closes []float64, target time.Time)
 	return best
 }
 
+// IntradayPoint is one price sample during the current trading day.
+type IntradayPoint struct {
+	T     int64   `json:"t"`     // unix seconds
+	Close float64 `json:"close"` // price in the ticker's native currency
+}
+
+// FetchIntraday returns a price series for a ticker over the given Yahoo
+// interval/range (e.g. "5m"/"1d" for today, "1d"/"1mo", "1wk"/"1y"), used for the
+// News page sparkline. It is a live Yahoo call and is not stored. Returns the
+// points and the currency they are quoted in.
+func (s *FinanceService) FetchIntraday(symbol, currency, interval, rng string) ([]IntradayPoint, string, error) {
+	if interval == "" {
+		interval = "5m"
+	}
+	if rng == "" {
+		rng = "1d"
+	}
+	yahooSymbol := buildYahooSymbol(symbol, currency)
+	url := fmt.Sprintf("%s/v8/finance/chart/%s?interval=%s&range=%s", s.baseURL, yahooSymbol, interval, rng)
+
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, "", fmt.Errorf("rate limit exceeded for %s", yahooSymbol)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("Yahoo returned status %d for %s", resp.StatusCode, yahooSymbol)
+	}
+
+	var data yahooHistoryResponse
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return nil, "", err
+	}
+	if data.Chart.Error != nil {
+		return nil, "", fmt.Errorf("Yahoo error for %s: %s", yahooSymbol, data.Chart.Error.Description)
+	}
+	if len(data.Chart.Result) == 0 || len(data.Chart.Result[0].Indicators.Quote) == 0 {
+		return nil, "", fmt.Errorf("no intraday data for %s", yahooSymbol)
+	}
+
+	res := data.Chart.Result[0]
+	closes := res.Indicators.Quote[0].Close
+	points := make([]IntradayPoint, 0, len(res.Timestamp))
+	for i, ts := range res.Timestamp {
+		if i >= len(closes) {
+			break
+		}
+		if closes[i] == 0 {
+			continue // null sample
+		}
+		points = append(points, IntradayPoint{T: ts, Close: closes[i]})
+	}
+	return points, res.Meta.Currency, nil
+}
+
 // GetHistoricalRate returns the exchange rate from one currency to another on (or
 // just before) the given date, using Yahoo's "{FROM}{TO}=X" daily series. Yahoo
 // has no data on weekends/holidays, so it picks the most recent close on or

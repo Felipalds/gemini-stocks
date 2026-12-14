@@ -48,10 +48,9 @@ func (h *TickerHistoryHandler) GetHistory(w http.ResponseWriter, r *http.Request
 	json.NewEncoder(w).Encode(rows)
 }
 
-// SyncHistory handles POST /tickers/history/sync?symbol=BTC/USD[&force=1]
-// Fetches the full monthly series from Yahoo and upserts only the periods we
-// don't already have (the diff). If the latest stored period is already the
-// current month, it skips the Yahoo call entirely unless force=1.
+// SyncHistory handles POST /tickers/history/sync?symbol=BTC/USD[&force=1].
+// Kept for manual/force use; day-to-day freshness is handled automatically by the
+// background job and the lazy sync in GetVariations.
 func (h *TickerHistoryHandler) SyncHistory(w http.ResponseWriter, r *http.Request) {
 	symbol := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("symbol")))
 	if symbol == "" {
@@ -64,58 +63,87 @@ func (h *TickerHistoryHandler) SyncHistory(w http.ResponseWriter, r *http.Reques
 	}
 	force := r.URL.Query().Get("force") == "1"
 
+	synced, skipped, err := SyncSymbolHistory(h.DB, h.Finance, h.Logger, symbol, force)
+	if err != nil {
+		http.Error(w, "Failed to fetch history from Yahoo Finance", http.StatusBadGateway)
+		return
+	}
+	h.respondSync(w, symbol, synced, skipped)
+}
+
+// SyncSymbolHistory fetches the full monthly series from Yahoo and upserts the
+// diff (periods at/after the latest stored). It skips the Yahoo call when the
+// current month is already stored unless force is set. Shared by the HTTP handler
+// and the background sync job so there is no duplicated logic.
+func SyncSymbolHistory(db *gorm.DB, finance *services.FinanceService, logger *zap.SugaredLogger, symbol string, force bool) (synced int, skipped bool, err error) {
 	// Use the cached ticker's currency to build the right Yahoo symbol (.SA etc.).
 	currency := "USD"
 	var ticker models.Ticker
-	if err := h.DB.First(&ticker, "symbol = ?", symbol).Error; err == nil && ticker.Currency != "" {
+	if e := db.First(&ticker, "symbol = ?", symbol).Error; e == nil && ticker.Currency != "" {
 		currency = ticker.Currency
 	}
 
 	currentPeriod := time.Now().UTC().Format("2006-01")
 
-	// Latest stored period drives both the skip-guard and the diff cutoff.
 	latestStored := ""
 	var latest models.TickerHistory
-	if err := h.DB.Where("symbol = ?", symbol).Order("period desc").First(&latest).Error; err == nil {
+	if e := db.Where("symbol = ?", symbol).Order("period desc").First(&latest).Error; e == nil {
 		latestStored = latest.Period
 	}
 
-	// Skip-guard: if we already hold the current (still-forming) month, there is
-	// nothing new to fetch — serve from the DB without touching Yahoo.
+	// Skip-guard: already hold the current (still-forming) month → nothing new.
 	if !force && latestStored >= currentPeriod {
-		h.Logger.Infof("Skipping history sync for %s — already have current period %s", symbol, latestStored)
-		h.respondSync(w, symbol, 0, true)
-		return
+		return 0, true, nil
 	}
 
-	history, err := h.Finance.FetchMonthlyHistory(symbol, currency)
+	history, err := finance.FetchMonthlyHistory(symbol, currency)
 	if err != nil {
-		h.Logger.Warnf("Failed to fetch history for %s: %v", symbol, err)
-		http.Error(w, "Failed to fetch history from Yahoo Finance", http.StatusBadGateway)
-		return
+		logger.Warnf("Failed to fetch history for %s: %v", symbol, err)
+		return 0, false, err
 	}
 
-	// Upsert the diff: periods at or after the latest we already stored. On a
-	// first sync latestStored is "" so every row is written; later syncs only
-	// rewrite the last (possibly still-forming) month and append newer ones.
-	synced := 0
 	for _, row := range history {
 		if row.Period < latestStored {
 			continue
 		}
 		row.Symbol = symbol
-		if err := h.DB.Clauses(clause.OnConflict{
+		if e := db.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "symbol"}, {Name: "period"}},
 			DoUpdates: clause.AssignmentColumns([]string{"date", "close", "currency"}),
-		}).Create(&row).Error; err != nil {
-			h.Logger.Warnf("Failed to upsert history row %s %s: %v", symbol, row.Period, err)
+		}).Create(&row).Error; e != nil {
+			logger.Warnf("Failed to upsert history row %s %s: %v", symbol, row.Period, e)
 			continue
 		}
 		synced++
 	}
 
-	h.Logger.Infof("History sync for %s: upserted %d period(s) (series length %d)", symbol, synced, len(history))
-	h.respondSync(w, symbol, synced, false)
+	logger.Infof("History sync for %s: upserted %d period(s) (series length %d)", symbol, synced, len(history))
+	return synced, false, nil
+}
+
+// SyncAllOwnedHistory syncs monthly history for every currently owned symbol.
+// Called on startup and periodically by the background job.
+func SyncAllOwnedHistory(db *gorm.DB, finance *services.FinanceService, logger *zap.SugaredLogger) {
+	type ownedRow struct {
+		Symbol string
+		Net    float64
+	}
+	var owned []ownedRow
+	if err := db.Model(&models.Transaction{}).
+		Select("symbol, SUM(CASE WHEN type = 'BUY' THEN quantity ELSE -quantity END) as net").
+		Group("symbol").Having("net > 0").Scan(&owned).Error; err != nil {
+		logger.Warnf("Background history sync: failed to list owned symbols: %v", err)
+		return
+	}
+	for _, o := range owned {
+		if models.IsLegacyFixedSymbol(o.Symbol) {
+			continue
+		}
+		if _, _, err := SyncSymbolHistory(db, finance, logger, o.Symbol, false); err != nil {
+			logger.Warnf("Background history sync failed for %s: %v", o.Symbol, err)
+		}
+		time.Sleep(500 * time.Millisecond) // be gentle with Yahoo
+	}
 }
 
 func (h *TickerHistoryHandler) respondSync(w http.ResponseWriter, symbol string, synced int, skipped bool) {

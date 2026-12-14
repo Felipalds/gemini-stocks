@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/table";
 import { toast } from "sonner";
 import type { DividendCandidate } from "@/types";
-import { formatCurrency, formatQuantity } from "@/lib/format";
+import { formatCurrency, formatQuantity, formatDate } from "@/lib/format";
 
 const API_BASE = "http://localhost:8080";
 
@@ -191,7 +191,7 @@ export function SyncDividendsDialog({
                         />
                       </TableCell>
                       <TableCell className="font-medium">{c.symbol}</TableCell>
-                      <TableCell>{c.date.slice(0, 10)}</TableCell>
+                      <TableCell>{formatDate(c.date)}</TableCell>
                       <TableCell className="text-right">
                         {formatQuantity(c.shares)}
                       </TableCell>

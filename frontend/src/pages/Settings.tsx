@@ -4,10 +4,37 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { useApp } from "@/contexts/AppContext";
 import { toast } from "sonner";
+import { Download } from "lucide-react";
 
 const API = "http://localhost:8080";
+
+type BackupInfo = {
+  name: string;
+  size_bytes: number;
+  created_at: string;
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let val = bytes / 1024;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val.toFixed(1)} ${units[i]}`;
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return d.toLocaleString();
+}
 
 export default function SettingsPage() {
   const { refreshData, loading, hideValues, toggleHideValues } = useApp();
@@ -19,6 +46,24 @@ export default function SettingsPage() {
   const [savingRate, setSavingRate] = useState(false);
   const [savingIof, setSavingIof] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
+
+  // Automatic backups
+  const [backupEnabled, setBackupEnabled] = useState(false);
+  const [backupIntervalHours, setBackupIntervalHours] = useState("24");
+  const [backupRetention, setBackupRetention] = useState("7");
+  const [backupLastRun, setBackupLastRun] = useState<string | null>(null);
+  const [savingBackup, setSavingBackup] = useState(false);
+  const [backingUpNow, setBackingUpNow] = useState(false);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+
+  function loadBackups() {
+    fetch(`${API}/backups`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && Array.isArray(d.backups)) setBackups(d.backups);
+      })
+      .catch(() => {});
+  }
 
   useEffect(() => {
     fetch(`${API}/currencies/usd`)
@@ -33,9 +78,14 @@ export default function SettingsPage() {
         if (d) {
           setIofBuyPct(String((d.iof_buy_rate ?? 0) * 100));
           setIofSellPct(String((d.iof_sell_rate ?? 0) * 100));
+          setBackupEnabled(Boolean(d.backup_enabled));
+          setBackupIntervalHours(String(d.backup_interval_hours ?? 24));
+          setBackupRetention(String(d.backup_retention ?? 7));
+          setBackupLastRun(d.backup_last_run ?? null);
         }
       })
       .catch(() => {});
+    loadBackups();
   }, []);
 
   async function saveUsdRate() {
@@ -95,6 +145,73 @@ export default function SettingsPage() {
       toast.error("Connection error", { id: toastId });
     } finally {
       setSavingIof(false);
+    }
+  }
+
+  async function saveBackupSettings(nextEnabled = backupEnabled) {
+    const interval = parseInt(backupIntervalHours, 10);
+    const retention = parseInt(backupRetention, 10);
+    if (!Number.isFinite(interval) || interval < 1) {
+      toast.error("Interval must be at least 1 hour");
+      return;
+    }
+    if (!Number.isFinite(retention) || retention < 0) {
+      toast.error("Retention must be zero or positive");
+      return;
+    }
+    setSavingBackup(true);
+    const toastId = toast.loading("Saving backup settings...");
+    try {
+      const res = await fetch(`${API}/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          backup_enabled: nextEnabled,
+          backup_interval_hours: interval,
+          backup_retention: retention,
+        }),
+      });
+      if (res.ok) {
+        toast.success("Backup settings saved", { id: toastId });
+      } else {
+        toast.error("Failed to save backup settings", { id: toastId });
+      }
+    } catch {
+      toast.error("Connection error", { id: toastId });
+    } finally {
+      setSavingBackup(false);
+    }
+  }
+
+  function toggleBackup(next: boolean) {
+    setBackupEnabled(next);
+    saveBackupSettings(next);
+  }
+
+  async function runBackupNow() {
+    setBackingUpNow(true);
+    const toastId = toast.loading("Creating backup...");
+    try {
+      const res = await fetch(`${API}/backups`, { method: "POST" });
+      if (res.ok) {
+        const info = (await res.json().catch(() => null)) as BackupInfo | null;
+        toast.success("Backup created", {
+          id: toastId,
+          description: info ? info.name : undefined,
+        });
+        loadBackups();
+        // Refresh last-run stamp.
+        fetch(`${API}/settings`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => d && setBackupLastRun(d.backup_last_run ?? null))
+          .catch(() => {});
+      } else {
+        toast.error("Failed to create backup", { id: toastId });
+      }
+    } catch {
+      toast.error("Connection error", { id: toastId });
+    } finally {
+      setBackingUpNow(false);
     }
   }
 
@@ -205,6 +322,103 @@ export default function SettingsPage() {
             <Button onClick={saveIof} disabled={savingIof}>
               {savingIof ? "Saving..." : "Save IOF"}
             </Button>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Automatic backups</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Takes a consistent snapshot of the database on a schedule and keeps
+              the most recent ones. Snapshots use SQLite’s{" "}
+              <code className="text-xs">VACUUM INTO</code>, so they’re safe to run
+              while the app is in use.
+            </p>
+
+            <div className="flex items-center justify-between">
+              <div className="space-y-0.5">
+                <Label>Enable scheduled backups</Label>
+                <p className="text-xs text-muted-foreground">
+                  {backupLastRun
+                    ? `Last backup: ${formatDateTime(backupLastRun)}`
+                    : "No automatic backup has run yet."}
+                </p>
+              </div>
+              <Switch
+                checked={backupEnabled}
+                onCheckedChange={toggleBackup}
+                disabled={savingBackup}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="backupInterval">Every (hours)</Label>
+                <Input
+                  id="backupInterval"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={backupIntervalHours}
+                  onChange={(e) => setBackupIntervalHours(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="backupRetention">Keep (files)</Label>
+                <Input
+                  id="backupRetention"
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={backupRetention}
+                  onChange={(e) => setBackupRetention(e.target.value)}
+                />
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Keep 0 to never delete old backups. Older files beyond this count are
+              pruned automatically after each snapshot.
+            </p>
+
+            <div className="flex gap-3">
+              <Button onClick={() => saveBackupSettings()} disabled={savingBackup}>
+                {savingBackup ? "Saving..." : "Save schedule"}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={runBackupNow}
+                disabled={backingUpNow}
+              >
+                {backingUpNow ? "Backing up..." : "Back up now"}
+              </Button>
+            </div>
+
+            {backups.length > 0 && (
+              <div className="border-t pt-3 space-y-2">
+                <p className="text-sm font-medium">Recent backups</p>
+                <ul className="space-y-1">
+                  {backups.map((b) => (
+                    <li
+                      key={b.name}
+                      className="flex items-center justify-between gap-2 text-sm"
+                    >
+                      <span className="truncate text-muted-foreground">
+                        {formatDateTime(b.created_at)} · {formatBytes(b.size_bytes)}
+                      </span>
+                      <a
+                        href={`${API}/backups/download/${encodeURIComponent(b.name)}`}
+                        className="inline-flex items-center gap-1 text-primary hover:underline shrink-0"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Download
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </CardContent>
         </Card>
 
