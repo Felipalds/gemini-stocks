@@ -179,10 +179,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCurrencyView((v) => (v === "BRL" ? "USD" : "BRL"));
   }, []);
 
-  // Fetch once on mount. Snapshots are taken manually (see takeSnapshot).
+  // On mount (page open/reload): load cached data immediately, then trigger a
+  // price sync. /prices/refresh is same-day cached server-side (symbols already
+  // updated today are skipped), so this is safe to run on every load and won't
+  // burn API calls. Snapshots are still taken manually (see takeSnapshot).
   useEffect(() => {
     refreshData();
-  }, [refreshData]);
+    syncPrices();
+  }, [refreshData, syncPrices]);
 
   return (
     <AppContext.Provider

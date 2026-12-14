@@ -31,6 +31,8 @@ backend/*.db-shm
 backend/*.db.bak*
 backend/*.db.backup*
 backend/*.sqlite
+# Automatic/manual SQLite backups (contain real data — never commit)
+backend/backups/
 
 # --- Personal statement PDFs (never commit) ---
 *.pdf

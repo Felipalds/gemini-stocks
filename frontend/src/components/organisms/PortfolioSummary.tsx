@@ -113,7 +113,8 @@ export function PortfolioSummary({
       const isUsdOnly =
         data.currencies.size === 1 && data.currencies.has("USD");
       const assetClass = classifyAssetClass({ symbol, isUsdOnly });
-      if (!assetFilter.has(assetClass)) continue;
+      // An empty filter means "All" (no class filter) — include everything.
+      if (assetFilter.size > 0 && !assetFilter.has(assetClass)) continue;
 
       const netQuantity = data.buyQuantity - data.sellQuantity;
       const valueBrl = netQuantity * data.currentPriceBrl;
@@ -136,7 +137,7 @@ export function PortfolioSummary({
     }
 
     for (const fb of fixedBalances) {
-      if (!assetFilter.has("FIXA")) continue;
+      if (assetFilter.size > 0 && !assetFilter.has("FIXA")) continue;
       const category = fb.category || "FIXA";
 
       const amount = fb.amount || 0;

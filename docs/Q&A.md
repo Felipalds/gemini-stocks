@@ -9,7 +9,59 @@
 > a question is answered, or a fact about how the system works is discovered,
 > add/update an entry here in the same change.
 
-_Last updated: 2026-11-12 (password-protected PDF import; category combobox search fix)._
+_Last updated: 2026-12-09 (auto price-sync on load; preview avg-buy currency fix; asset-class filter "empty = All"; Save & Add Another)._
+
+---
+
+## Topic: Automatic SQLite backups
+
+### Goal
+Protect the single-file SQLite database against accidental loss/corruption with
+scheduled, consistent snapshots the owner controls from the Settings page — plus
+on-demand backup and download.
+
+### Q: How are snapshots taken safely while the app is running?
+**A: `VACUUM INTO`.** The backend runs `VACUUM INTO '<file>'`, which copies the
+whole database inside a single transaction. Unlike a raw file copy (`cp`), it can
+never produce a torn/half-written file, so it is safe to run concurrently with
+normal request traffic. Implemented in `internal/services/backup.go`.
+
+### Q: Where do backups live and how are they named?
+**A:** Directory from `BACKUP_DIR` env, default `backups/` (relative to the backend
+working dir). Files are `stocks-auto-<YYYYMMDD-HHMMSS>.db`. The timestamp makes the
+filename both unique and lexicographically == chronologically sortable. Only files
+matching that prefix/suffix are ever listed or pruned, so the live `stocks.db`,
+manual copies, and unrelated files are never touched.
+
+### Q: What settings control it, and where are they stored?
+**A:** Three new fields on the singleton `Setting` row (not env, editable from the
+UI): `backup_enabled` (bool), `backup_interval_hours` (int, default 24),
+`backup_retention` (int, default 7 — number of newest files to keep; `0` = keep
+forever). `backup_last_run` (nullable time) records the last successful snapshot and
+drives the scheduler's "is it due?" check. `PUT /settings` is a **partial** update
+(pointer fields) so each Settings section saves independently without clobbering the
+others.
+
+### Q: How does the scheduler work?
+**A:** A goroutine started in `main.go` (`backupService.Start()`) wakes every 15 min,
+re-reads settings each tick (so toggling/changing the interval takes effect without a
+restart), and takes a snapshot when `backup_enabled` is true and
+`now - backup_last_run >= interval`. After each snapshot it prunes files beyond the
+retention count. Disabled by default — nothing happens until the owner turns it on.
+
+### Q: What are the HTTP endpoints?
+**A:**
+- `GET /backups` — list snapshots (newest first) + the resolved backup dir.
+- `POST /backups` — take a snapshot immediately.
+- `GET /backups/download/{name}` — stream a backup file. The name is validated
+  against the backup naming pattern and `filepath.Base` to block path traversal.
+
+### Q: Anything on the frontend?
+**A:** An "Automatic backups" card on the Settings page: an enable toggle (a
+hand-rolled `ui/switch.tsx`, since `@radix-ui/react-switch` isn't installed),
+interval/retention inputs, "Save schedule", "Back up now", and a list of recent
+backups with download links. Last-run and file timestamps show date **and** time
+(backups can be taken several times a day).
 
 ---
 
@@ -200,6 +252,97 @@ resolves the nearest `[role="dialog"]` ancestor on open and portals the popover
 into it. The search input then lives inside the dialog's focus scope and accepts
 typing. Outside a dialog (e.g. the standalone "New Expense" form) `container` is
 `null`, so it still portals to the body as before.
+
+---
+
+## Topic: DD/MM/YYYY date fields & trade-preview avg direction
+
+### Q: Why did some date pickers still show the browser's native (locale-dependent) format?
+**A: They used raw `<Input type="date" />` instead of the `DateField` molecule.**
+`DateField` (`molecules/DateField.tsx`) renders a writable DD/MM/YYYY text field
+backed by a hidden native date input (the calendar icon), keeping the value I/O
+canonical `YYYY-MM-DD`. The Transaction form and Dividend form still used the raw
+native input, so their display format followed the OS/browser locale. Both now use
+`DateField`, so every editable date in the app is DD/MM/YYYY. The transaction list
+display was also switched from `en-US` (`Nov 17, 2026`) to `pt-BR` numeric
+(`17/11/2026`) for consistency. Date *displays* (dividend history table and the
+sync-candidates dialog, which rendered the raw ISO `date.slice(0, 10)`) now go
+through a shared `formatDate` helper in `lib/format.ts` that reformats the
+`YYYY-MM-DD` prefix to `DD/MM/YYYY` via string manipulation (no `new Date()`, so
+no timezone shift).
+
+### Q: How does the Trade Preview signal whether a buy raises or lowers my average?
+**A: It compares the post-trade average against the pre-trade average and colors it.**
+`TransactionPreview` now exposes `avgBefore` (the existing cost basis). On a BUY,
+if the new "Avg buy after" is higher than before it renders a red up-arrow with
+`text-red-600` (cost basis went up); if lower, a green down-arrow with
+`text-emerald-600`. First buys (no prior position) show no arrow/color since there
+is nothing to compare. Colors match the app-wide emerald/red PnL convention.
+
+---
+
+## Topic: News-page variation squares — sparkline follows the timeframe
+
+### Q: Why did the square's color and % change with the timeframe toggle, but the little graph stay the same?
+**A: The sparkline always fetched today's intraday series regardless of timeframe.**
+`VariationCard` hit `GET /tickers/intraday?symbol=X` on mount (keyed only on
+symbol + refresh), while the color and percentage are read from the `TickerVariation`
+payload (`daily`/`monthly`/`yearly`) and so updated instantly. The chart never
+re-fetched for the selected period.
+
+**Fix:** the intraday endpoint now takes a `tf` param and maps it to a Yahoo
+interval/range, and `VariationCard` passes the active timeframe and re-fetches when
+it changes (`useEffect` deps now include `timeframe`; points are cleared on change):
+- `daily` → `interval=5m&range=1d` (today)
+- `monthly` → `interval=1d&range=1mo`
+- `yearly` → `interval=1wk&range=1y`
+
+The response shape (`{ symbol, currency, points: [{t, close}] }`) is unchanged, so
+no frontend type change was needed. The sparkline tooltip label shows the time for
+`daily` and the date (DD/MM/YY) for monthly/yearly. `FetchIntraday` was generalized
+to take `interval`/`range` (defaults keep the old 5m/1d behavior).
+
+---
+
+## Topic: 2026-12-09 fixes (load sync, preview currency, filter, batch entry)
+
+### Q: Why didn't prices update automatically when opening/reloading the app?
+**A:** `AppContext`'s mount effect only called `refreshData()` (reads cached ticker
+prices from the DB). The actual fetch (`POST /prices/refresh` → Yahoo) only ran on
+the manual "Sync Prices" button. **Fix:** the mount effect now calls `refreshData()`
+(instant cached render) **then** `syncPrices()`. Safe on every load because
+`/prices/refresh` is same-day cached server-side (symbols already updated today are
+skipped), so reloads don't burn API calls. Snapshots stay manual.
+
+### Q: Why was the trade preview's "Avg buy after" wrong for BTC entered in BRL?
+**A: Mixed-currency cost basis.** `TransactionPreview.positionForSymbol` summed
+`quantity × price` across a symbol's past buys **in each row's native currency**,
+then added the new trade's notional in yet another currency. A BTC/USD position with
+USD history + a new BRL-priced buy mixed dollars and reais → nonsense average.
+**Fix:** `unitPriceInTarget` normalizes every past buy to the currency currently
+being entered before averaging — USD→BRL via the purchase-day snapshot rate
+(`costRateBRL`), BRL→USD at today's rate. `avgBefore`/`avgAfter` and the up/down
+arrow are then consistent.
+
+### Q: The asset-class filters (All / BRA / USA / CRYPTO / FIXA) all started "on".
+**A: Empty set = "All".** The filter started pre-filled with every class, so every
+button looked active and clicking one only *removed* a class. New model: the set
+starts **empty** = "All" (show everything, lights the **All** button). Clicking a
+class filters to **just that class**; more classes add (multi-select); deselecting
+the last falls back to All. `Dashboard` (`allSelected = size===0`, `filteredTickers`
+shows all when empty, **All** clears the set) + `PortfolioSummary`
+(`size > 0 && !has(x)` skip). `PortfolioReconstructionChart` already treated an empty
+class list as unfiltered.
+
+### Q: Can I save a transaction and immediately start a new one (batch entry)?
+**A: "Save & Add Another".** The Add form has a second submit button that saves,
+then **clears the form in place** (stays on `/add`, focuses Ticker). `TransactionForm`
+takes `onSubmit(values, { createNew })` (a `createNewRef` set by each button's onClick
+picks the action) and on a resolved `createNew` save resets but **keeps currency +
+date** (batch from one broker note) and drops `exchange_rate` so auto-fill refetches;
+a thrown `onSubmit` leaves input intact. Gated by `showSaveAndNew` so the Edit dialog
+doesn't show it. `AddTransaction.onSubmit` is async, throws on a failed POST, and
+stays (createNew → toast) vs navigates home.
 
 ---
 

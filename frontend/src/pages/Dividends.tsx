@@ -16,7 +16,7 @@ import { Trash2, RefreshCw, DownloadCloud } from "lucide-react";
 import { toast } from "sonner";
 import type { Dividend, DividendSummary } from "@/types";
 import { useApp } from "@/contexts/AppContext";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatDate } from "@/lib/format";
 import { DividendFormFields } from "@/components/organisms/DividendForm";
 import {
   SyncDividendsDialog,
@@ -291,7 +291,7 @@ export default function DividendsPage() {
               <TableBody>
                 {items.map((d) => (
                   <TableRow key={d.ID}>
-                    <TableCell>{d.date?.slice(0, 10)}</TableCell>
+                    <TableCell>{formatDate(d.date)}</TableCell>
                     <TableCell className="font-medium">{d.symbol}</TableCell>
                     <TableCell>
                       <Badge variant="secondary">{d.kind}</Badge>

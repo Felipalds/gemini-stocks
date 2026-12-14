@@ -1,4 +1,5 @@
 import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import { DashboardLayout } from "@/components/templates/DashboardLayout";
 import {
   TransactionFormFields,
@@ -11,27 +12,35 @@ export default function AddTransactionPage() {
   const navigate = useNavigate();
   const { refreshData, loading, hideValues, toggleHideValues } = useApp();
 
-  function onSubmit(values: TransactionFormValues) {
+  async function onSubmit(
+    values: TransactionFormValues,
+    opts: { createNew: boolean },
+  ) {
     const payload = {
       ...values,
       date: new Date(values.date).toISOString(),
     };
 
-    fetch("http://localhost:8080/transactions", {
+    const res = await fetch("http://localhost:8080/transactions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    })
-      .then((res) => {
-        if (res.ok) {
-          refreshData();
-          navigate("/");
-        } else {
-          console.error("Failed to save");
-          alert("Error saving transaction");
-        }
-      })
-      .catch((error) => console.error(error));
+    });
+
+    if (!res.ok) {
+      toast.error("Error saving transaction");
+      // Throw so the form keeps the user's input instead of resetting.
+      throw new Error("Failed to save transaction");
+    }
+
+    refreshData();
+
+    if (opts.createNew) {
+      // Stay on the page; the form clears itself for the next entry.
+      toast.success(`${values.symbol} saved — add another`);
+    } else {
+      navigate("/");
+    }
   }
 
   return (
@@ -51,6 +60,7 @@ export default function AddTransactionPage() {
               onSubmit={onSubmit}
               onCancel={() => navigate("/")}
               submitLabel="Save Transaction"
+              showSaveAndNew
             />
           </CardContent>
         </Card>

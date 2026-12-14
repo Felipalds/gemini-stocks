@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CartesianGrid,
   Line,
@@ -8,11 +8,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { RefreshCw, TrendingUp, TrendingDown } from "lucide-react";
+import { TrendingUp, TrendingDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { toast } from "sonner";
 
 const API = "http://localhost:8080";
 const HIDDEN = "••••••";
@@ -66,56 +65,28 @@ export function TickerHistoryChart({
 }: TickerHistoryChartProps) {
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [range, setRange] = useState<RangeKey>("1Y");
 
-  const load = useCallback(() => {
-    if (!symbol) return;
-    setLoading(true);
-    fetch(`${API}/tickers/history?symbol=${encodeURIComponent(symbol)}`)
-      .then((r) => r.json())
-      .then((data) => setHistory(Array.isArray(data) ? data : []))
-      .catch((err) => console.error("Failed to load ticker history", err))
-      .finally(() => setLoading(false));
-  }, [symbol]);
-
   useEffect(() => {
-    if (active) load();
-  }, [active, load]);
-
-  const handleSync = useCallback(async () => {
-    if (!symbol) return;
-    setSyncing(true);
-    const toastId = toast.loading(`Syncing ${symbol} history...`, {
-      description: "Fetching monthly closes from Yahoo Finance.",
-    });
-    try {
-      const res = await fetch(
-        `${API}/tickers/history/sync?symbol=${encodeURIComponent(symbol)}`,
-        { method: "POST" },
-      );
-      if (res.ok) {
-        const body = await res.json();
-        toast.success(`${symbol} history synced`, {
-          id: toastId,
-          description: body.skipped
-            ? "Already up to date for this month."
-            : `${body.synced} period(s) updated (${body.total} total).`,
-        });
-        load();
-      } else {
-        const text = await res.text();
-        toast.error("Sync failed", {
-          id: toastId,
-          description: text || "Could not sync this ticker's history.",
-        });
+    if (!active || !symbol) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await fetch(
+          `${API}/tickers/history?symbol=${encodeURIComponent(symbol)}`,
+        );
+        const data = await r.json();
+        if (!cancelled) setHistory(Array.isArray(data) ? data : []);
+      } catch (err) {
+        console.error("Failed to load ticker history", err);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    } catch {
-      toast.error("Connection error", { id: toastId });
-    } finally {
-      setSyncing(false);
-    }
-  }, [symbol, load]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, symbol]);
 
   const currency = history[0]?.currency || fallbackCurrency;
 
@@ -175,32 +146,18 @@ export function TickerHistoryChart({
           )}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex gap-1">
-            {RANGES.map((r) => (
-              <Button
-                key={r.key}
-                variant={range === r.key ? "default" : "outline"}
-                size="sm"
-                className="h-7 px-3 text-xs"
-                onClick={() => setRange(r.key)}
-              >
-                {r.label}
-              </Button>
-            ))}
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-3 text-xs"
-            onClick={() => void handleSync()}
-            disabled={syncing}
-          >
-            <RefreshCw
-              className={cn("mr-1 h-3.5 w-3.5", syncing && "animate-spin")}
-            />
-            {syncing ? "Syncing..." : "Sync"}
-          </Button>
+        <div className="flex gap-1 flex-wrap">
+          {RANGES.map((r) => (
+            <Button
+              key={r.key}
+              variant={range === r.key ? "default" : "outline"}
+              size="sm"
+              className="h-7 px-3 text-xs"
+              onClick={() => setRange(r.key)}
+            >
+              {r.label}
+            </Button>
+          ))}
         </div>
       </div>
 
@@ -212,7 +169,7 @@ export function TickerHistoryChart({
         <div className="h-[240px] flex flex-col items-center justify-center gap-2 text-sm text-muted-foreground border border-dashed rounded-lg">
           <p>No history stored yet.</p>
           <p className="text-xs">
-            Hit “Sync” to pull the monthly series from Yahoo.
+            It syncs automatically in the background — check back shortly.
           </p>
         </div>
       ) : chartData.length === 0 ? (
