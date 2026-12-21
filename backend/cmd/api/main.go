@@ -62,6 +62,7 @@ func main() {
 	//services
 	financeService := services.NewFinanceService(sugar)
 	backupService := services.NewBackupService(db, sugar)
+	newsService := services.NewNewsService(sugar)
 
 	//handlers
 
@@ -81,6 +82,7 @@ func main() {
 	dividendHandler := handlers.NewDividendHandler(db, sugar, financeService)
 	settingHandler := handlers.NewSettingHandler(db, sugar)
 	backupHandler := handlers.NewBackupHandler(sugar, backupService)
+	newsHandler := handlers.NewNewsHandler(db, sugar, newsService)
 
 	// Basic Middleware
 	r.Use(middleware.RequestID) // Unique ID for each request
@@ -104,6 +106,11 @@ func main() {
 
 	r.Route("/data", func(r chi.Router) {
 		r.Get("/summary", dataHandler.GetSummary)
+	})
+
+	r.Route("/news", func(r chi.Router) {
+		r.Get("/", newsHandler.GetNews)
+		r.Post("/refresh", newsHandler.RefreshNews)
 	})
 
 	r.Route("/prices", func(r chi.Router) {

@@ -88,21 +88,24 @@ func (h *VariationHandler) GetVariations(w http.ResponseWriter, r *http.Request)
 	}
 
 	now := time.Now().UTC()
+	// Currency per symbol from transactions (reliable), not the ticker cache.
+	currByTx := txCurrencyBySymbol(h.DB)
 	out := make([]Variation, 0, len(owned))
 	for _, o := range owned {
 		if models.IsLegacyFixedSymbol(o.Symbol) {
 			continue
 		}
 
-		v := Variation{Symbol: o.Symbol, Currency: "USD"}
+		currency := currByTx[o.Symbol]
+		if currency == "" {
+			currency = "USD"
+		}
+		v := Variation{Symbol: o.Symbol, Currency: currency}
 
 		var ticker models.Ticker
 		if err := h.DB.First(&ticker, "symbol = ?", o.Symbol).Error; err == nil {
 			v.Price = ticker.Price
 			v.Daily = ticker.DayChangePercent
-			if ticker.Currency != "" {
-				v.Currency = ticker.Currency
-			}
 		}
 
 		var hist []models.TickerHistory
@@ -170,11 +173,9 @@ func (h *VariationHandler) GetIntraday(w http.ResponseWriter, r *http.Request) {
 		interval, rng = "1wk", "1y"
 	}
 
-	currency := "USD"
-	var ticker models.Ticker
-	if err := h.DB.First(&ticker, "symbol = ?", symbol).Error; err == nil && ticker.Currency != "" {
-		currency = ticker.Currency
-	}
+	// Route by the transaction currency (reliable) — not the ticker cache, which
+	// can be stale and yield bad symbols like AAPL.SA for a US stock.
+	currency := txCurrencyForSymbol(h.DB, symbol)
 
 	points, quoteCurrency, err := h.Finance.FetchIntraday(symbol, currency, interval, rng)
 	if err != nil {
