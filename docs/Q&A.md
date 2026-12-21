@@ -9,7 +9,7 @@
 > a question is answered, or a fact about how the system works is discovered,
 > add/update an entry here in the same change.
 
-_Last updated: 2026-12-09 (auto price-sync on load; preview avg-buy currency fix; asset-class filter "empty = All"; Save & Add Another)._
+_Last updated: 2026-12-14 (News feed implemented — keyless hybrid RSS)._
 
 ---
 
@@ -346,9 +346,73 @@ stays (createNew → toast) vs navigates home.
 
 ---
 
+## Topic: News page feed (2026-12-14)
+
+### Q: How do we fetch quality stock news without an API key?
+**A: Keyless hybrid RSS** (full research in `docs/news-section-research.md`).
+- **BR stocks (`.SA`/BRL):** Google News RSS `hl=pt-BR&gl=BR` — Yahoo's per-ticker
+  feed is English/weak for Brazil.
+- **US stocks:** Yahoo per-ticker headline feed (`feeds.finance.yahoo.com`) **+**
+  Google News `en-US`, merged & deduped.
+- **Crypto (e.g. BTC/USD):** Yahoo pair feed (`BTC-USD`) + Google en-US on the base.
+- **General market:** one Google News pt-BR query ("mercado financeiro ações").
+- Routing reuses `buildYahooSymbol`; outbound calls set the `Mozilla/5.0` UA.
+- Rejected keyed APIs (Finnhub/Marketaux) to stay keyless; no sentiment as a result.
+
+### Q: How is it kept fast / not rate-limited?
+**A:** `handlers/news.go` caches the **whole `/news` response in memory for 20 min**
+(mirrors the `variation.go` throttle). On a miss it fans out per owned symbol with a
+**concurrency limit of 6**, adds the market feed, then dedupes (by link/title), sorts
+newest-first, and caps (~5/symbol, ~40 total). Owned symbols reuse the GetVariations
+query (skips legacy fixed balances); currency per symbol comes from the ticker cache.
+An **empty result is not cached** (a transient total failure retries next request).
+
+### Q: Is there a cron refreshing the news? How does the 20-min TTL work?
+**A: No background job — it's lazy, checked per request.** `GetNews` compares
+`time.Since(newsCacheAt) < newsTTL` *at request time* (line in `GetNews`); nothing
+fires at the 20-min mark. The external feeds are hit only on a cache miss: the first
+`/news` call, the first call after the TTL lapses, or a forced refresh. (The only
+real cron in `main.go` is `SyncAllOwnedHistory` every 24 h — that's monthly price
+history, not news.)
+- **Force refresh:** `POST /news/refresh` (`RefreshNews`) rebuilds from the feeds
+  ignoring the TTL and updates the cache. Backs the **"Refresh" button** on the News
+  page (`News.tsx` → `refetchNews`).
+
+### Q: What does the UI show?
+**A:** `News.tsx` renders a headline list in the main column: a clickable **ticker
+chip** (or "Market") that filters the feed, the source name, relative time
+(`formatRelativeTime`), the title (opens the article in a new tab), and a short
+summary. Loading/empty states included. The **"Next dividends"** card is still a
+placeholder (next up).
+
+### Q: What exact RSS URLs are used, and are they configurable?
+**A: The base URLs live in `.env`** (mirroring `YAHOO_API_BASE_URL`); only the
+host/path base is externalized — query params are built in `news.go`.
+- **Google News:** `GOOGLE_NEWS_RSS_BASE_URL` (default
+  `https://news.google.com/rss/search`) → `?q=<query>&hl=<hl>&gl=<gl>&ceid=<ceid>`.
+- **Yahoo Finance:** `YAHOO_NEWS_RSS_BASE_URL` (default
+  `https://feeds.finance.yahoo.com/rss/2.0/headline`) → `?s=<symbol>&region=US&lang=en-US`.
+- Defaults live as consts in `news.go`; `NewNewsService` reads env via `envOr`.
+- **Future:** user-managed RSS sources from a Settings page (`/settings/rss`) —
+  tracked in **GitHub issue #13** (replace the hardcoded routing with DB-backed,
+  user-added feeds). Kept out of this first pass to ship the working feed first.
+
+---
+
 ## Resolved
 - Settings page first-pass scope: **USD rate + IOF buy/sell + backfill now**; profile/name/preferences later.
 - There is **no "point 3"** — it was never intended.
+
+## Conventions (2026-12-14)
+- **Frontend API base URL:** import `API_BASE_URL` from `@/lib/api` (`VITE_API_BASE_URL`, default localhost). Never hardcode `http://localhost:8080`. Legacy migration: issue #17.
+- **Atomic Design, one component per file** under `src/components/` (`atoms/`→`templates/`, shadcn in `ui/`). Migration: issue #14.
+- Open feature issues: #13 user-managed RSS sources (`/settings/rss`), #15 TUI, #16 follow companies/tickers/sectors.
+
+## Fixed: US sparkline / wrong Yahoo symbol (2026-12-14)
+- **Symptom:** US stocks (AAPL/GOOGL/NVDA) showed no daily sparkline on /news; TSLA did.
+- **Root cause:** those tickers were tagged `currency=BRL` in the **ticker cache** (unreliable), while their **transactions** are correctly `USD`. `buildYahooSymbol` added `.SA` → `AAPL.SA` → Yahoo "No data found".
+- **Fix:** route the Yahoo symbol (and display currency) by the **transaction currency**, not the ticker cache. New `handlers/symbol_currency.go` (`txCurrencyBySymbol` / `txCurrencyForSymbol`), used by `GetVariations`, `GetIntraday`, and the News handler. The ticker cache's `currency` is no longer used for routing. A deeper exchange-vs-currency model (dedicated quote symbol/market field) is deferred.
+- **News cards:** items now carry `source_url`; the frontend shows the publisher favicon. UI polish/quality/tabs tracked in issue #18.
 
 ## Known approximations / future ideas
 - Backfill applies the *current* IOF to old rows (historical IOF not tracked); FX dominates, and the per-transaction rate is editable for exact broker figures.

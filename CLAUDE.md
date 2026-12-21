@@ -27,7 +27,7 @@ There is no monorepo tooling; each side is built and run independently.
 - Lint: `npm run lint`.
 - There is no test runner configured.
 
-The frontend talks to the backend at a **hardcoded** `http://localhost:8080` (see `src/contexts/AppContext.tsx`). Both servers must be running for the UI to load data.
+The frontend talks to the backend via `API_BASE_URL` from `src/lib/api.ts` (`VITE_API_BASE_URL`, default `http://localhost:8080`). Legacy files still hardcode the URL (being migrated, issue #17). Both servers must be running for the UI to load data.
 
 ## Architecture
 
@@ -54,7 +54,8 @@ Routes (all mounted at root, no `/api` prefix):
 ### Frontend
 - Routing is two routes only: `/` (Dashboard) and `/add` (AddTransaction), defined in `src/App.tsx`.
 - Global state lives in `src/contexts/AppContext.tsx` — it fetches transactions, prices, and the USD rate in parallel on mount, exposes `refreshData`, `syncPrices`, and a `hideValues` toggle for masking monetary values in the UI.
-- Component structure under `src/components/` loosely follows Atomic Design (`molecules/`, `organisms/`, `templates/`, plus shadcn primitives in `ui/`). There is no `atoms/` directory despite the README's claim.
+- **Atomic Design is the required convention, one component per file.** Place each component at its atomic level under `src/components/`: `atoms/` (smallest reusable primitives), `molecules/`, `organisms/`, `templates/`, plus shadcn primitives in `ui/`. Do not put multiple components in one file or large inline UI in a page — extract into the right level. Migration of existing code is tracked in GitHub issue #14; new code must follow this from the start.
+- **Never hardcode the backend URL.** Import `API_BASE_URL` from `@/lib/api` (reads `VITE_API_BASE_URL`, see `frontend/.env.example`). Many legacy files still hardcode `http://localhost:8080`; migrating all of them is tracked in GitHub issue #17 — new code must use the helper.
 - Path alias `@` → `./src` is configured in both `vite.config.ts` and `tsconfig.app.json`; use `@/...` imports in new code.
 - shadcn is configured in `components.json` with the `new-york` style and `neutral` base; add new primitives via `npx shadcn add <name>` rather than hand-writing them.
 

@@ -166,6 +166,17 @@ export interface TickerVariation {
   yearly: number | null;
 }
 
+/** A single news headline (News page feed). `symbol` is "" for market news. */
+export interface NewsItem {
+  title: string;
+  link: string;
+  source: string;
+  source_url: string; // publisher site, for favicon lookup
+  summary: string;
+  symbol: string;
+  pub_date: string; // ISO timestamp ("0001-01-01T..." when the feed had no date)
+}
+
 /** One intraday price sample (today), for the square's sparkline. */
 export interface IntradayPoint {
   t: number; // unix seconds

@@ -1,9 +1,19 @@
 # News Section — Research & Implementation Plan
 
-> Status: **research + plan** (no code written yet). Created 2026-11-17.
+> Status: **news feed IMPLEMENTED** (2026-12-14). Created 2026-11-17.
 > Decisions locked in with the project owner:
 > - **Source approach:** Keyless hybrid RSS (Google News + Yahoo), no API key.
 > - **Scope:** Per-owned-stock headlines **and** a general market/finance feed.
+>
+> **Shipped:** `services/news.go` (RSS fetch/parse + routing), `handlers/news.go`
+> (`GET /news`, 20-min whole-response cache, bounded fan-out, dedupe/sort/cap),
+> route wired in `main.go`; frontend feed in `News.tsx` (`NewsItem` type,
+> `formatRelativeTime`). Per-item **ticker chip filters** the feed. Tests in
+> `services/news_test.go`. **Still a placeholder:** the "Next dividends" card.
+>
+> **2026-12-14 source re-check:** Google News still returns ~100 items/query
+> (pt-BR and en-US). Yahoo per-ticker now returns items for `PETR4.SA` too (~19)
+> but in **English** — so BR routing stays on Google News pt-BR for language/quality.
 
 ---
 

@@ -17,8 +17,8 @@ import { TickerHistoryChart } from "@/components/organisms/TickerHistoryChart";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { TickerVariation, IntradayPoint } from "@/types";
+import { API_BASE_URL as API } from "@/lib/api";
 
-const API = "http://localhost:8080";
 const HIDDEN = "••••••";
 const UP = "#16a34a";
 const DOWN = "#dc2626";
